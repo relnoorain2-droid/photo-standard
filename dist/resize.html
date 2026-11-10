@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Resize Photo | Photo Standard</title>
+    <link rel="stylesheet" href="./styles.css" />
+    <script type="module" src="./resize.js"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="./"><span class="brand-mark" aria-hidden="true"></span>Photo Standard</a>
+      <nav class="topnav" aria-label="Site navigation">
+        <a href="./">Photo</a>
+        <a href="./itinerary.html">Itinerary</a>
+        <a href="./resize.html" aria-current="page">Resize Photo</a>
+      </nav>
+    </header>
+    <main>
+      <section class="intro"><h1>Resize Photo</h1></section>
+      <form class="workspace resize-form" id="resize-form">
+        <div class="resize-fields">
+          <div>
+            <label for="resize-file">Upload photo</label>
+            <input id="resize-file" type="file" accept="image/jpeg,image/png,image/webp" required />
+            <output id="original-size" for="resize-file" aria-live="polite"></output>
+          </div>
+          <div>
+            <label for="target-size">Target size (KB)</label>
+            <input id="target-size" type="number" min="1" max="20000" step="1" placeholder="1000" required />
+          </div>
+        </div>
+        <button class="primary-button" type="submit">Resize</button>
+        <a class="small-action" id="resize-download" hidden>Download</a>
+        <div class="message error" id="resize-error" role="alert" hidden></div>
+      </form>
+    </main>
+  </body>
+</html>
