@@ -18,3 +18,5 @@ form{display:grid;gap:18px}
 textarea{display:block;width:100%;margin-top:6px;font-weight:400}
 input{vertical-align:middle;width:80px}
 input[type=color]{padding:2px;height:36px;width:48px}
+
+#fillTools{margin-top:12px;font-size:14px;line-height:3.3}

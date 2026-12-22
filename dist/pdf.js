@@ -9,7 +9,7 @@ const hints = {
   white: 'Drag a rectangle over the area to cover.'
 }
 let doc, bytes, page = 1, tool = 'edit', history = [], busy = false
-let view, base, items, pending, drag
+let background, picking=false, view, base, items, pending, drag
 
 function controls() {
   for (const b of document.querySelectorAll('main button')) b.disabled = busy
@@ -42,20 +42,39 @@ async function render(n) {
   bitmap.width = Math.ceil(v.width*scale)
   bitmap.height = Math.ceil(v.height*scale)
   await source.render({canvas:bitmap, viewport:source.getViewport({scale})}).promise
-  return {v, bitmap}
+
+  // Render the same page without PDF text, retaining images and vector graphics.
+  const clean = bitmap.cloneNode()
+  const ops = await source.getOperatorList()
+  const textOps = new Set([pdf.OPS.showText,pdf.OPS.showSpacedText,
+    pdf.OPS.nextLineShowText,pdf.OPS.nextLineSetSpacingShowText])
+  await source.render({canvas:clean, viewport:source.getViewport({scale}),
+    operationsFilter:i=>!textOps.has(ops.fnArray[i])}).promise
+  return {v, bitmap, clean}
 }
 function visibleEdits(n) {
   const replaced = new Set(history.map(o=>o.replaces))
   return history.filter(o=>o.page===n && !replaced.has(o))
 }
-function paint(output, bitmap, v, n) {
+function paint(output, bitmap, v, n, clean=background) {
   const ctx = output.getContext('2d')
   ctx.resetTransform()
   ctx.drawImage(bitmap,0,0)
   ctx.scale(output.width/v.width, output.height/v.height)
-  for (const op of visibleEdits(n)) {
-    if (op.box) {
-      ctx.fillStyle = 'white'
+  const edits=visibleEdits(n)
+  for (const op of edits) {
+    if (!op.box || op.fill) continue
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(...op.box)
+    ctx.clip()
+    ctx.resetTransform()
+    ctx.drawImage(clean,0,0)
+    ctx.restore()
+  }
+  for (const op of edits) {
+    if (op.fill) {
+      ctx.fillStyle = op.fill
       ctx.fillRect(...op.box)
     }
     if (op.text) {
@@ -68,6 +87,9 @@ function paint(output, bitmap, v, n) {
 function refresh() {
   paint(canvas,base,view,page)
   $('targets').replaceChildren()
+  picking=false
+  $('fillTools').hidden=tool!=='white'
+  $('pick').setAttribute('aria-pressed','false')
   $('hint').textContent = hints[tool]
   sheet.style.touchAction = tool==='white' ? 'none' : 'auto'
   document.querySelectorAll('[data-tool]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.tool===tool))
@@ -88,7 +110,7 @@ function refresh() {
   controls()
 }
 async function show(n) {
-  const {v,bitmap} = await render(n)
+  const {v,bitmap,clean} = await render(n)
   const content = await (await doc.getPage(n)).getTextContent()
   items = []
   for (const t of content.items) {
@@ -100,6 +122,7 @@ async function show(n) {
   }
   page=n
   base=bitmap
+  background=clean
   view=v
   canvas.width=base.width
   canvas.height=base.height
@@ -133,12 +156,31 @@ $('undo').onclick=()=>run('Undoing…',async()=>{
   if(last.page===page) refresh()
   else await show(last.page)
 })
+function hex(rgb) {
+  return '#'+Array.from(rgb,c=>c.toString(16).padStart(2,'0')).join('')
+}
+function ink(item) {
+  if (!item.box) return '#000000'
+  const sx=base.width/view.width, sy=base.height/view.height
+  const x=Math.max(0,Math.floor(item.x*sx)), y=Math.max(0,Math.floor((item.y-item.size*.8)*sy))
+  const w=Math.min(base.width-x,Math.ceil(item.width*sx),1200)
+  const h=Math.min(base.height-y,Math.ceil(item.size*sy),600)
+  if(w<=0 || h<=0) return '#000000'
+  const pixels=c=>c.getContext('2d').getImageData(x,y,w,h).data
+  const a=pixels(base), b=pixels(background)
+  let best=0, color='#000000'
+  for(let i=0;i<a.length;i+=4){
+    const delta=Math.abs(a[i]-b[i])+Math.abs(a[i+1]-b[i+1])+Math.abs(a[i+2]-b[i+2])
+    if(delta>best){best=delta;color=hex(a.subarray(i,i+3))}
+  }
+  return color
+}
 function edit(item) {
   pending=item
   $('heading').textContent=item.text?'Edit text':'Add text'
   $('words').value=item.text || ''
   $('size').value=Number(item.size.toFixed(2))
-  $('color').value=item.color || '#000000'
+  $('color').value=item.color || ink(item)
   dialog.showModal()
   $('words').select()
 }
@@ -160,8 +202,23 @@ function point(e) {
           y:Math.max(0,Math.min(1,(e.clientY-r.top)/r.height))*view.height}
 }
 sheet.onclick=e=>{if(tool==='add') edit({...point(e),size:14})}
+$('pick').onclick=()=>{
+  if(picking) return refresh()
+  picking=true
+  $('pick').setAttribute('aria-pressed','true')
+  $('hint').textContent='Tap the background color you want to use, then drag to cover.'
+}
+$('resetFill').onclick=()=>{$('fill').value='#ffffff';refresh()}
+$('fill').oninput=refresh
 sheet.onpointerdown=e=>{
   if(tool!=='white' || !e.isPrimary) return
+  if(picking){
+    const {x,y}=point(e)
+    const pixel=canvas.getContext('2d').getImageData(Math.min(canvas.width-1,x*canvas.width/view.width),Math.min(canvas.height-1,y*canvas.height/view.height),1,1)
+    $('fill').value=hex(pixel.data.subarray(0,3))
+    refresh()
+    return
+  }
   sheet.setPointerCapture(e.pointerId)
   drag=point(e)
 }
@@ -173,7 +230,7 @@ sheet.onpointermove=e=>{
   if(!drag || !e.isPrimary) return
   paint(canvas,base,view,page)
   const ctx=canvas.getContext('2d')
-  ctx.fillStyle='white'
+  ctx.fillStyle=$('fill').value
   ctx.strokeStyle='#235ee7'
   ctx.fillRect(...rectangle(e))
   ctx.strokeRect(...rectangle(e))
@@ -182,7 +239,7 @@ sheet.onpointercancel=()=>{drag=null;refresh()}
 sheet.onpointerup=e=>{
   if(!drag || !e.isPrimary) return
   const box=rectangle(e)
-  if(box[2]>1 && box[3]>1) history.push({page,box})
+  if(box[2]>1 && box[3]>1) history.push({page,box,fill:$('fill').value})
   drag=null
   refresh()
 }
@@ -195,8 +252,8 @@ $('save').onclick=()=>run('Preparing download…',async()=>{
       out.addPage(copy)
       continue
     }
-    const {v,bitmap}=await render(n)
-    paint(bitmap,bitmap,v,n)
+    const {v,bitmap,clean}=await render(n)
+    paint(bitmap,bitmap,v,n,clean)
     const png=await new Promise(resolve=>bitmap.toBlob(resolve))
     const image=await out.embedPng(await png.arrayBuffer())
     out.addPage([v.width,v.height]).drawImage(image,{width:v.width,height:v.height})
