@@ -1,0 +1,20 @@
+.bar{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+button,textarea,input{border:1px solid var(--line);background:white;border-radius:9px;padding:10px;font-weight:600}
+button{cursor:pointer;color:var(--ink)}
+.primary,button[aria-pressed=true]{background:var(--blue);color:white;border-color:transparent}
+button:disabled{opacity:.45;cursor:default}
+button:enabled:hover{border-color:var(--blue);box-shadow:0 0 0 2px #235ee722}
+#name{overflow-wrap:anywhere;flex:1}
+#prev,#undo{margin-left:auto}
+main p,.bar{font-size:14px;line-height:1.5;color:#475569}
+#sheet{position:relative;box-shadow:0 2px 16px #11182722;cursor:crosshair}
+canvas{width:100%;display:block}
+#targets{position:absolute;inset:0}
+#targets button{position:absolute;padding:0;background:#235ee70a;border:0;border-radius:0;cursor:text}
+#targets button:hover{background:#235ee72b;outline:1px solid var(--blue)}
+dialog{border:0;border-radius:16px;width:min(420px,94vw);padding:24px}
+dialog::backdrop{background:#11182766}
+form{display:grid;gap:18px}
+textarea{display:block;width:100%;margin-top:6px;font-weight:400}
+input{vertical-align:middle;width:80px}
+input[type=color]{padding:2px;height:36px;width:48px}

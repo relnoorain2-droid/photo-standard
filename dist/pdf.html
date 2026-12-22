@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    
+    <meta name="theme-color" content="#ffffff" />
+    <title>PDF Editor | Photo Standard</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23111627'/%3E%3Cpath d='M20 15h24v34H20z' fill='white'/%3E%3Ccircle cx='32' cy='27' r='7' fill='%23111627'/%3E%3Cpath d='M24 43c1-7 5-10 8-10s7 3 8 10' fill='%23111627'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./pdf.css"></head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="./" aria-label="Photo Standard home">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span>Photo Standard</span>
+      </a>
+      <nav class="topnav" aria-label="Site navigation">
+        <a href="./">Photo</a>
+        <a href="./itinerary.html">Itinerary</a>
+        <a href="./resize.html">Resize Photo</a>
+        <a href="./pdf.html" aria-current="page">PDF</a>
+      </nav>
+    </header>
+
+    
+<main>
+<section class="intro">
+<p class="eyebrow">PDF EDITOR</p>
+<h1>Edit a PDF</h1>
+<p>Change text, add notes or cover anything. Your file stays on this device.</p>
+</section>
+<div class="bar">
+<button id="openFile" class="primary">Upload PDF</button>
+<input hidden type="file" accept=".pdf,application/pdf" id="file">
+<span id="name"></span>
+<button id="save" class="primary" disabled>Download PDF</button>
+</div>
+<p id="status" role="status">Choose a PDF to get started.</p>
+<section hidden id="editor">
+<div class="bar">
+<button data-tool="edit" aria-pressed="true">Edit text</button>
+<button data-tool="add">Add text</button>
+<button data-tool="white">Whiteout</button>
+<button id="undo">Undo</button>
+<button id="prev" aria-label="Previous page">‹</button><span id="count"></span><button id="next" aria-label="Next page">›</button>
+</div>
+<p id="hint"></p>
+<div id="sheet"><canvas></canvas><div id="targets"></div></div>
+<p>Edited pages download as images. Text on those pages won’t be searchable and links won’t work. For scans, use Whiteout then Add text.</p>
+</section>
+</main>
+<dialog><form>
+<strong id="heading"></strong>
+<label>Text<textarea rows="3" id="words"></textarea></label>
+<div class="bar"><label>Size (pt) <input type="number" id="size" min="1" max="500" step="any" required></label>
+<label>Color <input type="color" id="color"></label></div>
+<div class="bar"><button type="button" id="cancel">Cancel</button><button class="primary">Apply</button></div>
+</form></dialog>
+<script src="./vendor/pdf-lib.min.js"></script>
+<script type="module" src="./pdf.js"></script>
+</body></html>

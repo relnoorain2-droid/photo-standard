@@ -444,3 +444,4 @@ textarea:focus { border-color: var(--blue); outline: 3px solid rgba(35,94,231,.1
 
 .resize-form [hidden] { display: none; }
 .resize-form #resize-download { margin-top: 8px; }
+@media(max-width:480px){.topbar{padding:0 8px}.topnav{gap:0}.topnav a{padding:0 5px;font-size:12px}}
