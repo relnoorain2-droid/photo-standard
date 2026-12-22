@@ -20,3 +20,10 @@ input{vertical-align:middle;width:80px}
 input[type=color]{padding:2px;height:36px;width:48px}
 
 #fillTools{margin-top:12px;font-size:14px;line-height:3.3}
+
+#tabs:not(:empty){margin:18px 0 10px}
+#tabs button{min-width:40px;position:relative}
+#tabs .edited::after{content:"";position:absolute;right:3px;top:3px;width:6px;height:6px;background:#efa51a;border-radius:50%}
+#details[hidden]{display:none}
+#filename{flex:1;overflow-wrap:anywhere;font-weight:600}
+#remove{font-size:12px}

@@ -31,12 +31,18 @@
 <p>Change text, add notes or cover anything. Your file stays on this device.</p>
 </section>
 <div class="bar">
-<button id="openFile" class="primary">Upload PDF</button>
-<input hidden type="file" accept=".pdf,application/pdf" id="file">
-<span id="name"></span>
-<button id="save" class="primary" disabled>Download PDF</button>
+<button id="openFile" class="primary">Upload PDFs</button>
+<input hidden multiple type="file" accept=".pdf,application/pdf" id="file">
+<span id="name">0 / 10</span>
+<button id="save" class="primary" disabled>Download current PDF</button>
+<button id="all" disabled>Download all (.zip)</button>
 </div>
-<p id="status" role="status">Choose a PDF to get started.</p>
+<div id="tabs" class="bar" role="group" aria-label="Open PDFs"></div>
+<div class="bar" id="details" hidden>
+<span id="filename"></span>
+<button id="remove">Close PDF</button>
+</div>
+<p id="status" role="status">Select up to 10 PDFs at once.</p>
 <section hidden id="editor">
 <div class="bar">
 <button data-tool="edit" aria-pressed="true">Edit text</button>
@@ -59,5 +65,6 @@
 <div class="bar"><button type="button" id="cancel">Cancel</button><button class="primary">Apply</button></div>
 </form></dialog>
 <script src="./vendor/pdf-lib.min.js"></script>
+<script src="./vendor/fflate.js"></script>
 <script type="module" src="./pdf.js"></script>
 </body></html>

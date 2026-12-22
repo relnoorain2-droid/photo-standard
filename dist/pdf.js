@@ -8,7 +8,8 @@ const hints = {
   add: 'Click where you want your text to start.',
   white: 'Drag a rectangle over the area to cover.'
 }
-let doc, bytes, page = 1, tool = 'edit', history = [], busy = false
+const files=[]
+let active, doc, page = 1, tool = 'edit', history = [], busy = false
 let background, picking=false, view, base, items, pending, drag
 
 function controls() {
@@ -16,7 +17,17 @@ function controls() {
   $('prev').disabled = busy || page <= 1
   $('next').disabled = busy || page >= doc?.numPages
   $('undo').disabled = busy || !history.length
-  $('save').disabled = busy || !history.length
+  $('save').disabled = busy || !active
+  $('all').disabled = busy || !files.length
+  $('openFile').disabled = busy || files.length>=10
+  $('editor').inert=busy
+  $('name').textContent=files.length+' / 10'
+  $('details').hidden=!active
+  $('filename').textContent=active ? active.file.name+(history.length?' · Edited':'') : ''
+  for(const [i,b] of Array.from($('tabs').children).entries()){
+    b.classList.toggle('edited',!!files[i].history.length)
+    b.setAttribute('aria-pressed',files[i]===active)
+  }
   sheet.inert = busy
 }
 async function run(message, task) {
@@ -24,8 +35,8 @@ async function run(message, task) {
   controls()
   $('status').textContent = message
   try {
-    await task()
-    $('status').textContent = ''
+    const message=await task()
+    $('status').textContent = message || ''
   } catch (error) {
     console.error(error)
     $('status').textContent = 'Could not finish. Try an unlocked PDF or a smaller file. ' + error.message
@@ -34,7 +45,7 @@ async function run(message, task) {
     controls()
   }
 }
-async function render(n) {
+async function render(n, doc=active.doc) {
   const source = await doc.getPage(n)
   const v = source.getViewport({scale:1})
   const scale = Math.min(2.5, Math.sqrt(14000000 / (v.width*v.height)), 12000/Math.max(v.width,v.height))
@@ -52,16 +63,16 @@ async function render(n) {
     operationsFilter:i=>!textOps.has(ops.fnArray[i])}).promise
   return {v, bitmap, clean}
 }
-function visibleEdits(n) {
+function visibleEdits(n, history=active.history) {
   const replaced = new Set(history.map(o=>o.replaces))
   return history.filter(o=>o.page===n && !replaced.has(o))
 }
-function paint(output, bitmap, v, n, clean=background) {
+function paint(output, bitmap, v, n, clean=background, history=active.history) {
   const ctx = output.getContext('2d')
   ctx.resetTransform()
   ctx.drawImage(bitmap,0,0)
   ctx.scale(output.width/v.width, output.height/v.height)
-  const edits=visibleEdits(n)
+  const edits=visibleEdits(n,history)
   for (const op of edits) {
     if (!op.box || op.fill) continue
     ctx.save()
@@ -120,7 +131,7 @@ async function show(n) {
     const size = Math.hypot(c,d), width = t.width*v.scale
     items.push({x,y,size,width,text:t.str,box:[x-.5,y-size*.88,width+1,size*1.12]})
   }
-  page=n
+  active.page=page=n
   base=bitmap
   background=clean
   view=v
@@ -131,21 +142,65 @@ async function show(n) {
   refresh()
 }
 $('openFile').onclick=()=>$('file').click()
+function rebuildTabs(){
+  $('tabs').replaceChildren(...files.map((entry,i)=>{
+    const button=document.createElement('button')
+    button.textContent=i+1
+    button.title=entry.file.name
+    button.setAttribute('aria-label',(i+1)+' '+entry.file.name)
+    button.onclick=()=>run('Opening PDF…',()=>selectFile(entry))
+    return button
+  }))
+}
+async function selectFile(entry){
+  active=entry
+  doc=entry?.doc
+  history=entry?.history || []
+  tool='edit'
+  drag=pending=null
+  $('editor').hidden=true
+  if(entry) await show(entry.page)
+  else {
+    base=background=items=null
+    canvas.width=0
+    $('targets').replaceChildren()
+  }
+}
 $('file').onchange=()=>{
-  const file=$('file').files[0]
+  const selected=Array.from($('file').files)
   $('file').value=''
-  if (!file || (history.length && !confirm('Discard current edits?'))) return
-  run('Opening PDF…',async()=>{
-    const data = new Uint8Array(await file.arrayBuffer())
-    const loaded = await pdf.getDocument({data:data.slice(),useSystemFonts:true}).promise
-    await doc?.destroy()
-    doc=loaded
-    bytes=data
-    history=[]
-    tool='edit'
-    $('editor').hidden=true
-    $('name').textContent=file.name
-    await show(1)
+  if(!selected.length) return
+  if(files.length+selected.length>10){
+    $('status').textContent='You can add '+(10-files.length)+' more PDFs. Close a tab to make room.'
+    return
+  }
+  run('Opening PDFs…',async()=>{
+    const start=files.length, skipped=[]
+    for(const [i,file] of selected.entries()){
+      $('status').textContent='Opening '+(i+1)+' of '+selected.length+'…'
+      const task=pdf.getDocument({data:new Uint8Array(await file.arrayBuffer()),useSystemFonts:true})
+      try {
+        const loaded=await task.promise
+        await loaded.getPage(1)
+        files.push({file,doc:loaded,page:1,history:[]})
+      } catch {
+        await task.destroy()
+        skipped.push(file.name)
+      }
+    }
+    rebuildTabs()
+    if(files[start]) await selectFile(files[start])
+    if(skipped.length) return 'Could not open these files. Check that they are unlocked PDFs. '+skipped.join(', ')
+  })
+}
+$('remove').onclick=()=>{
+  if(history.length && !confirm('Close '+active.file.name+' and discard its edits?')) return
+  run('Closing…',async()=>{
+    const index=files.indexOf(active)
+    const [removed]=files.splice(index,1)
+    rebuildTabs()
+    await removed.doc.destroy()
+    await selectFile(files[index] || files.at(-1))
   })
 }
 for (const b of document.querySelectorAll('[data-tool]')) b.onclick=()=>{tool=b.dataset.tool;refresh()}
@@ -243,7 +298,9 @@ sheet.onpointerup=e=>{
   drag=null
   refresh()
 }
-$('save').onclick=()=>run('Preparing download…',async()=>{
+async function exportPdf({file,doc,history}){
+  const bytes=new Uint8Array(await file.arrayBuffer())
+  if(!history.length) return bytes
   const out=await PDFLib.PDFDocument.create()
   const original=await PDFLib.PDFDocument.load(bytes)
   for(let n=1;n<=doc.numPages;n++){
@@ -252,16 +309,33 @@ $('save').onclick=()=>run('Preparing download…',async()=>{
       out.addPage(copy)
       continue
     }
-    const {v,bitmap,clean}=await render(n)
-    paint(bitmap,bitmap,v,n,clean)
+    const {v,bitmap,clean}=await render(n,doc)
+    paint(bitmap,bitmap,v,n,clean,history)
     const png=await new Promise(resolve=>bitmap.toBlob(resolve))
     const image=await out.embedPng(await png.arrayBuffer())
     out.addPage([v.width,v.height]).drawImage(image,{width:v.width,height:v.height})
   }
+  return out.save()
+}
+function filename(entry){
+  const name=entry.file.name.replace(/[\\/:*?"<>|]/g,'_')
+  return entry.history.length ? name.replace(/\.pdf$/i,'')+'-edited.pdf' : name
+}
+function download(data,name,type){
   const link=document.createElement('a')
-  link.href=URL.createObjectURL(new Blob([await out.save()],{type:'application/pdf'}))
-  link.download=$('name').textContent.replace(/\.pdf$/i,'')+'-edited.pdf'
+  link.href=URL.createObjectURL(new Blob([data],{type}))
+  link.download=name
   link.click()
   setTimeout(()=>URL.revokeObjectURL(link.href),60000)
+}
+$('save').onclick=()=>run('Preparing download…',async()=>{
+  download(await exportPdf(active),filename(active),'application/pdf')
 })
-
+$('all').onclick=()=>run('Preparing ZIP…',async()=>{
+  const archive={}
+  for(const [i,entry] of files.entries()){
+    $('status').textContent='Preparing '+(i+1)+' of '+files.length+' · '+entry.file.name
+    archive[String(i+1).padStart(2,'0')+'-'+filename(entry)]=await exportPdf(entry)
+  }
+  download(fflate.zipSync(archive,{level:0}),'PDFs.zip','application/zip')
+})
