@@ -105,7 +105,7 @@ function paint(output, bitmap, v, n, clean=background, history=active.history) {
 
       ctx.save()
       ctx.direction=op.rtl?'rtl':'ltr'
-      ctx.textAlign=op.rtl?'right':'left'
+      ctx.textAlign=op.align || (op.rtl?'right':'left')
       ctx.translate(op.anchor ?? op.x,op.y)
       ctx.scale(op.stretch || 1,1)
       for(const [i,line] of op.text.split('\n').entries()){
@@ -128,7 +128,7 @@ function refresh() {
   sheet.style.touchAction = isDrawing() ? 'none' : 'auto'
   document.querySelectorAll('[data-tool]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.tool===tool))
   if (tool==='edit') {
-    const available = [...items.filter(i=>!history.some(o=>o.page===page && o.original===i.text && (o.sourceX ?? o.x)===i.x && o.y===i.y)),...visibleEdits(page).filter(o=>o.text)]
+    const available = [...items.filter(i=>!history.some(o=>o.page===page && o.original===i.text && (o.sourceX ?? o.x)===i.x && (o.sourceY ?? o.y)===i.y)),...visibleEdits(page).filter(o=>o.text)]
     for (const item of available) {
       const b = document.createElement('button')
       b.title = item.text
@@ -349,7 +349,14 @@ function groupLines(parts){
   })
 }
 
-let inline
+let inline, suppressClick=false
+document.addEventListener('pointerdown',e=>{
+  suppressClick=false
+  if(!inline || inline.bar.contains(e.target) || e.target===inline.field || e.target.closest('#targets button')) return
+  finish(true)
+  if(sheet.contains(e.target)) suppressClick=true
+},true)
+
 function finish(save){
   if(!inline) return
   const {item,field,observer,format,bar}=inline
@@ -357,6 +364,7 @@ function finish(save){
   bar.remove()
   observer.disconnect()
   field.remove()
+  let result=item
   if(save && (field.value!==item.text || format.changed) && (field.value || item.text)){
     const {color,size,family,style}=format
     const op={...item,color,size,family,style,embedded:format.custom?null:item.embedded,page,text:field.value,original:item.original ?? item.text}
@@ -365,24 +373,37 @@ function finish(save){
     const reference=typeset(op,op.text).font===typeset(item,original).font?item:{...item,embedded:null}
     const originalWidth=lengthOf(reference,original.split('\n')[0])
     op.sourceWidth=item.sourceWidth ?? item.width
-    op.stretch=!original || original.includes('\n')?1:Math.min(1.3,Math.max(.75,op.sourceWidth/originalWidth || 1))
+    op.stretch=!original?(item.stretch || 1):original.includes('\n')?1:Math.min(1.3,Math.max(.75,op.sourceWidth/originalWidth || 1))
     op.width=Math.max(1,...op.text.split('\n').map(t=>lengthOf(op,t)*op.stretch))
-    op.x=op.rtl?op.anchor-op.width:item.x
+    op.sourceY=item.sourceY ?? item.y
+    op.y=format.y
+    op.align=format.align
+    op.url=format.url
+    op.destination=format.destination
+    op.frameWidth=format.width
+    op.frameX=format.x
+    const ratio=op.align==='right'?1:op.align==='center'?0.5:0
+    op.anchor=format.x+ratio*format.width
+    op.x=op.anchor-ratio*op.width
     if(!item.text && /[֐-ࣿ]/.test(op.text)){
       op.rtl=true
-      op.anchor=Math.min(view.width,item.x+op.width)
+      op.align='right'
+      op.anchor=Math.min(view.width,format.x+op.width)
+      op.frameX=op.anchor-op.frameWidth
       op.x=op.anchor-op.width
     }
     history.push(op)
+    result=op
   }
   refresh()
+  return result
 }
 function editLine(item,button){
   const field=document.createElement('textarea')
   const color=item.color || ink(item)
-  const anchor=item.anchor ?? item.x
   const observer=new ResizeObserver(layout)
-  const format={color,size:item.size,family:item.family || 'Arial',style:item.style || ''}
+  const format={x:item.frameX ?? item.x,y:item.y,width:item.frameWidth ?? item.width,
+    align:item.align || (item.rtl?'right':'left'),url:item.url,destination:item.destination,color,size:item.size,family:item.family || 'Arial',style:item.style || ''}
   const bar=makeFormatBar(format,field,layout)
   inline={item,field,observer,format,bar}
   field.value=item.text
@@ -390,20 +411,22 @@ function editLine(item,button){
   field.spellcheck=false
   field.dir=item.rtl?'rtl':'ltr'
   field.setAttribute('aria-label','Edit PDF text')
-  field.style.cssText='all:initial;position:absolute;box-sizing:border-box;resize:none;overflow:auto;padding:0;margin:0;border:0;outline:1px solid #235ee7;background:transparent;white-space:pre;scrollbar-width:none;z-index:2'
+  field.style.cssText='all:initial;position:absolute;box-sizing:border-box;resize:none;overflow:auto;padding:0;margin:0;border:0;outline:none;background:transparent;white-space:pre;scrollbar-width:none;z-index:2'
   function layout(){
     const k=sheet.clientWidth/view.width
     const {color,size,style,family}=format
     const font=style+size*k+'px '+family
     measure.font=font
     const lines=field.value.split('\n')
-    const w=Math.min((item.rtl?anchor:view.width-anchor)*k,Math.max(item.width*k,24,...lines.map(t=>measure.measureText(t).width))+4)
-    Object.assign(field.style,{font,color,direction:field.dir,textAlign:item.rtl?'right':'left',
-      left:(anchor*k-(item.rtl?w:0))+'px',top:(item.y-size*.95)*k+'px',
+    const ratio=format.align==='right'?1:format.align==='center'?0.5:0
+    const anchor=(format.x+ratio*format.width)*k
+    const w=Math.min(view.width*k,Math.max(format.width*k,24,...lines.map(t=>measure.measureText(t).width))+3)
+    Object.assign(field.style,{font,color,direction:field.dir,textAlign:format.align,
+      left:(anchor-ratio*w)+'px',top:(format.y-size*.95)*k+'px',
       width:w+'px',lineHeight:size*k*1.2+'px',height:Math.ceil(lines.length*size*k*1.2+2)+'px'})
     const r=field.getBoundingClientRect()
     bar.style.left=Math.max(0,Math.min(innerWidth-bar.offsetWidth,r.left))+'px'
-    bar.style.top=scrollY+(r.top>80?r.top-bar.offsetHeight-6:r.bottom+4)+'px'
+    bar.style.top=scrollY+(r.top>65?r.top-bar.offsetHeight-6:r.bottom+4)+'px'
   }
   // Clear the previous rendering while typing, without recording an edit.
   paint(canvas,base,view,page,background,[...history,{...item,page,text:'',replaces:item}])
@@ -416,7 +439,7 @@ function editLine(item,button){
       finish(e.key==='Enter')
     }
   }
-  field.onblur=e=>{if(!bar.contains(e.relatedTarget))finish(true)}
+  field.onblur=e=>{if(e.relatedTarget && !bar.contains(e.relatedTarget)) finish(true)}
   sheet.append(field)
   observer.observe(sheet)
   layout()
@@ -430,7 +453,7 @@ function point(e) {
   return {x:Math.max(0,Math.min(1,u))*view.width,y:Math.max(0,Math.min(1,v))*view.height}
 }
 sheet.onclick=e=>{
-  if(!['add','edit','type'].includes(tool) || e.target.closest('button,textarea,.widget,.placed') || inline) return
+  if(suppressClick || !['add','edit','type'].includes(tool) || e.target.closest('button,textarea,.widget,.placed') || inline) return
   const {x,y}=point(e)
   editLine({x,y:y+12,family:tool==='type'?'cursive':'Arial',size:tool==='type'?22:14,width:Math.min(110,view.width-x),text:'',color:'#151515'})
 }
@@ -610,6 +633,9 @@ async function exportPdf({file,doc,history,pages,angle}){
   for(const n of pages){
     const edits=visibleEdits(n,history).filter(o=>!o.snapshot)
     const widgets=edits.filter(o=>o.kind==='link' || fields.includes(o.kind))
+    const textLinks=edits.filter(o=>o.text && (o.url || o.destination))
+    for(const o of textLinks) widgets.push({kind:'link',url:o.url,destination:o.destination,
+      box:[o.x,o.y-o.size,o.width,o.size*1.2*o.text.split('\n').length]})
     if(n>0 && edits.length){
       const source=await doc.getPage(n)
       const originalFields=await readWidgets(source,source.getViewport({scale:1}),n)
@@ -620,7 +646,7 @@ async function exportPdf({file,doc,history,pages,angle}){
       /[^\x00-\x7f]/.test([o.value,...(o.options || [])].join('')))
     const src=n>0?original.getPage(n-1):null
     let target
-    if(src && (!edits.length || (!flattened.length && !widgets.some(o=>o.originalId) && edits.length===widgets.length && !src.getRotation().angle && !src.getCropBox().x && !src.getCropBox().y))){
+    if(src && (!edits.length || (!textLinks.length && !flattened.length && !widgets.some(o=>o.originalId) && edits.length===widgets.length && !src.getRotation().angle && !src.getCropBox().x && !src.getCropBox().y))){
       const [copy]=await out.copyPages(original,[n-1])
       target=out.addPage(copy)
     }else if(!src && !edits.length) target=out.addPage([595,842])
@@ -657,34 +683,190 @@ async function exportPdf({file,doc,history,pages,angle}){
 function makeFormatBar(format,field,layout){
   const bar=document.createElement('div')
   bar.id='inlineTools'
-  bar.innerHTML='<select title="Font"><option value="">Original</option><option>Arial</option><option>Times New Roman</option><option>Georgia</option><option>Verdana</option><option>Courier New</option><option>Tahoma</option><option>cursive</option></select><input type="number" min="1" max="500" title="Font size"><button title="Bold"><b>B</b></button><button title="Italic"><i>I</i></button><input type="color" title="Text color"><button title="Apply">✓</button><button title="Cancel">×</button>'
-  const [family,size,bold,italic,color,apply,cancel]=bar.children
-  const original=format.family
-  size.value=+format.size.toFixed(2)
-  color.value=format.color
-  bold.setAttribute('aria-pressed',format.style.includes('700'))
-  italic.setAttribute('aria-pressed',format.style.includes('italic'))
-  function update(){
-    format.changed=true
-    layout()
+  bar.setAttribute('role','toolbar')
+  bar.setAttribute('aria-label','Text formatting')
+  const initial={...format}
+  const popup=document.createElement('div')
+  popup.className='formatPopup'
+  popup.hidden=true
+  function button(title,label,action){
+    const el=document.createElement('button')
+    el.title=title
+    el.setAttribute('aria-label',title)
+    el.innerHTML=label
+    el.onclick=action
+    el.onpointerdown=e=>e.preventDefault()
+    bar.append(el)
+    return el
   }
-  family.onchange=()=>{format.custom=!!family.value;format.family=family.value || original;update()}
-  size.oninput=()=>{if(size.valueAsNumber>=1 && size.valueAsNumber<=500){format.size=+size.value;update()}}
-  color.oninput=()=>{format.color=color.value;update()}
-  for(const btn of [italic,bold]) btn.onclick=()=>{
-    btn.setAttribute('aria-pressed',btn.getAttribute('aria-pressed')!=='true')
-    format.style=(italic.ariaPressed==='true'?'italic ':'')+(bold.ariaPressed==='true'?'700 ':'')
-    format.custom=true
-    update()
+  function close(){
+    popup.hidden=true
+    popup.replaceChildren()
+    bar.querySelectorAll('[aria-expanded]').forEach(el=>el.ariaExpanded='false')
+  }
+  function back(){
+    close()
     field.focus({preventScroll:true})
   }
-  apply.onclick=()=>finish(true)
-  cancel.onclick=()=>finish(false)
-  bar.onfocusout=e=>{if(e.relatedTarget!==field && !bar.contains(e.relatedTarget)) finish(true)}
-  bar.onkeydown=e=>{if(e.key==='Enter' || e.key==='Escape'){e.preventDefault();finish(e.key==='Enter')}}
+  function update(){
+    format.changed=true
+    format.custom=format.style!==initial.style || format.family!==initial.family
+    layout()
+  }
+  function dropdown(title,label,render){
+    const el=button(title,label+'<small>▾</small>',()=>{
+      const wasOpen=el.ariaExpanded==='true'
+      close()
+      if(wasOpen) return back()
+      el.ariaExpanded='true'
+      popup.hidden=false
+      popup.style.left='0px'
+      render()
+      const r=bar.getBoundingClientRect()
+      popup.style.left=Math.min(innerWidth-r.left-popup.offsetWidth-5,Math.max(0,el.offsetLeft-10))+'px'
+      popup.classList.toggle('above',r.top>popup.offsetHeight+10 || r.top>innerHeight-r.bottom)
+    })
+    el.ariaExpanded='false'
+    return el
+  }
+  function option(label,action){
+    const el=document.createElement('button')
+    el.textContent=label
+    el.onclick=()=>{action();update();back()}
+    popup.append(el)
+    return el
+  }
+  const bold=button('Bold','<b>B</b>',()=>toggle(bold))
+  const italic=button('Italic','<i>I</i>',()=>toggle(italic))
+  bold.ariaPressed=String(format.style.includes('700'))
+  italic.ariaPressed=String(format.style.includes('italic'))
+  function toggle(btn){
+    btn.ariaPressed=String(btn.ariaPressed!=='true')
+    format.style=(italic.ariaPressed==='true'?'italic ':'')+(bold.ariaPressed==='true'?'700 ':'')
+    update()
+    back()
+  }
+  dropdown('Alignment',icon('M3 5h18M3 10h12M3 15h18M3 20h10'),()=>{
+    for(const side of ['left','center','right']){
+      const item=option(side[0].toUpperCase()+side.slice(1),()=>format.align=side)
+      item.ariaPressed=String(side===format.align)
+    }
+  })
+  dropdown('Font size','T↕',()=>{
+    const size=document.createElement('input')
+    size.type='number'
+    size.min=1
+    size.max=500
+    size.step=.5
+    size.title='Size in points'
+    size.value=+format.size.toFixed(2)
+    size.oninput=()=>{if(+size.value>=1 && +size.value<=500){format.size=+size.value;update()}}
+    popup.append(size)
+    for(const n of [8,9,10,11,12,14,16,18,20,24,28,32,36,48,72]) option(String(n),()=>format.size=n)
+    size.select()
+  })
+  dropdown('Font','Aa',()=>{
+    for(const name of ['Original','Arial','Times New Roman','Georgia','Verdana','Courier New','Tahoma','Trebuchet MS','Calibri','Cambria','Segoe UI','cursive']){
+      const family=name==='Original'?initial.family:name
+      const el=option(name,()=>format.family=family)
+      el.style.fontFamily=family
+      el.ariaPressed=String(format.family===family)
+    }
+  })
+  dropdown('Text color',icon('M12 3a9 9 0 1 0 0 18c4 0-2-6 3-6h3c5 0 4-12-6-12M6 12h1m1-5h1m4-1h1m2 4h1'),()=>{
+    const palette=document.createElement('div')
+    palette.className='swatches'
+    for(const hex of ['000000','434343','777777','cccccc','ffffff','dc2626','f97316','eab308','16a34a','0891b2','2563eb','4338ca','9333ea','db2777','713f12']){
+      const swatch=option('',()=>format.color='#'+hex)
+      swatch.title='#'+hex
+      swatch.style.background='#'+hex
+      palette.append(swatch)
+    }
+    const color=document.createElement('input')
+    color.title='Custom color'
+    color.type='color'
+    color.value=format.color
+    color.oninput=()=>{format.color=color.value;update()}
+    popup.append(palette,color)
+    option('Original color',()=>format.color=initial.color)
+  })
+  const link=button('Link',icon(groups[1][1]),()=>{
+    close()
+    popup.hidden=false
+    popup.classList.toggle('above',bar.getBoundingClientRect().top>145)
+    popup.style.left='0px'
+    const input=document.createElement('input')
+    input.placeholder='https://… or page number'
+    input.title='URL or page number'
+    input.value=format.url || (format.destination?active.pages.indexOf(format.destination)+1:'')
+    popup.append(input)
+    const set=document.createElement('button')
+    set.textContent='Apply link'
+    set.onclick=()=>{
+      const value=input.value.trim()
+      const url=/^https?:\/\/[^\s]+$/i.test(value)?value:null
+      const destination=/^\d+$/.test(value)?active.pages[+value-1]:null
+      if(!url && !destination){
+        input.setCustomValidity('Enter an http or https address or an existing page number.')
+        return input.reportValidity()
+      }
+      Object.assign(format,{url,destination})
+      link.ariaPressed='true'
+      update()
+      back()
+    }
+    input.oninput=()=>input.setCustomValidity('')
+    input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();e.stopPropagation();set.click()}}
+    popup.append(set)
+    option('Remove link',()=>{format.url=format.destination=null;link.ariaPressed='false'})
+    input.select()
+  })
+  link.ariaPressed=String(!!(format.url || format.destination))
+  const move=button('Move',icon('M12 2v20M2 12h20M8 6l4-4 4 4M8 18l4 4 4-4M6 8l-4 4 4 4M18 8l4 4-4 4'),back)
+  move.style.touchAction='none'
+  move.style.cursor='move'
+  move.onpointerdown=e=>{
+    e.preventDefault()
+    close()
+    move.setPointerCapture(e.pointerId)
+    const start=point(e),x=format.x,y=format.y
+    move.onpointermove=event=>{
+      const p=point(event)
+      format.x=Math.max(0,Math.min(view.width-format.width,x+p.x-start.x))
+      format.y=Math.max(format.size,Math.min(view.height-format.size*.3,y+p.y-start.y))
+      update()
+    }
+    move.onlostpointercapture=()=>{move.onpointermove=null}
+  }
+  button('Duplicate',icon('M8 8h13v13H8zM4 16H3V3h13v1'),()=>{
+    if(!field.value) return
+    const source=finish(true)
+    const dy=source.size*1.3*source.text.split('\n').length
+    const copy={...source,box:null,replaces:undefined,original:'',sourceX:undefined,sourceY:undefined,
+      y:source.y+dy<view.height?source.y+dy:Math.max(source.size,source.y-dy)}
+    history.push(copy)
+    refresh()
+    editLine(copy,[...$('targets').querySelectorAll('button')].at(-1))
+  })
+  button('Delete text',icon('M4 6h16M9 3h6M6 6l1 15h10l1-15M10 10v7m4-7v7'),()=>{
+    field.value=''
+    finish(true)
+  })
+  bar.append(popup)
+  bar.onkeydown=e=>{
+    if(e.key==='Escape' || e.key==='Enter'){e.preventDefault();back()}
+  }
+  field.addEventListener('pointerdown',close)
+  field.addEventListener('keydown',e=>{
+    if((e.ctrlKey || e.metaKey) && ['b','i'].includes(e.key.toLowerCase())){
+      e.preventDefault()
+      toggle(e.key.toLowerCase()==='b'?bold:italic)
+    }
+  })
   document.body.append(bar)
   return bar
 }
+
 function icon(path){
   return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+path+'"/></svg>'
 }
