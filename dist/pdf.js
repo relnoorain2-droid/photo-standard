@@ -2,20 +2,22 @@ import * as pdf from './vendor/pdf.min.mjs'
 pdf.GlobalWorkerOptions.workerSrc = './vendor/pdf.worker.min.mjs'
 const $ = id => document.getElementById(id)
 const canvas = document.querySelector('canvas'), sheet = $('sheet')
-const dialog = document.querySelector('dialog')
-const hints = {
-  edit: 'Click a line to edit in place. Enter or click outside to save · Esc to cancel · Shift+Enter for a new line.',
-  add: 'Click where you want your text to start.',
-  white: 'Drag a rectangle over the area to cover.'
-}
+const hints={type:'Click to type a signature.',edit:'',white:'Drag to cover an area.',add:'Click to add text.'}
 const files=[]
 let active, doc, page = 1, tool = 'edit', history = [], busy = false
 let background, picking=false, view, base, items, pending, drag
 
 function controls() {
   for (const b of document.querySelectorAll('main button')) b.disabled = busy
-  $('prev').disabled = busy || page <= 1
-  $('next').disabled = busy || page >= doc?.numPages
+  $('landing').hidden=!!active
+  $('addFile').disabled=busy || files.length>=10
+  $('all').hidden=files.length<2
+  $('tabs').hidden=files.length<2
+  const index=active?.pages.indexOf(page)
+  $('prev').hidden=$('next').hidden=active?.pages.length===1
+  $('prev').disabled=busy || !index
+  $('next').disabled=busy || index===active?.pages.length-1
+  $('delete').disabled=busy || active?.pages.length===1
   $('undo').disabled = busy || !history.length
   $('save').disabled = busy || !active
   $('all').disabled = busy || !files.length
@@ -46,6 +48,15 @@ async function run(message, task) {
   }
 }
 async function render(n, doc=active.doc) {
+  if(n<0){
+    const bitmap=document.createElement('canvas')
+    bitmap.width=1488
+    bitmap.height=2105
+    const ctx=bitmap.getContext('2d')
+    ctx.fillStyle='white'
+    ctx.fillRect(0,0,bitmap.width,bitmap.height)
+    return {bitmap,clean:bitmap,v:{width:595,height:842},ops:{fnArray:[]}}
+  }
   const source = await doc.getPage(n)
   const v = source.getViewport({scale:1})
   const scale = Math.min(2.5, Math.sqrt(14000000 / (v.width*v.height)), 12000/Math.max(v.width,v.height))
@@ -74,7 +85,7 @@ function paint(output, bitmap, v, n, clean=background, history=active.history) {
   ctx.scale(output.width/v.width, output.height/v.height)
   const edits=visibleEdits(n,history)
   for (const op of edits) {
-    if (!op.box || op.fill) continue
+    if (!op.box || op.fill || op.kind) continue
     ctx.save()
     ctx.beginPath()
     ctx.rect(...op.box)
@@ -84,6 +95,7 @@ function paint(output, bitmap, v, n, clean=background, history=active.history) {
     ctx.restore()
   }
   for (const op of edits) {
+    if(op.kind){drawObject(ctx,op,output===canvas);continue}
     if (op.fill) {
       ctx.fillStyle = op.fill
       ctx.fillRect(...op.box)
@@ -111,8 +123,9 @@ function refresh() {
   picking=false
   $('fillTools').hidden=tool!=='white'
   $('pick').setAttribute('aria-pressed','false')
-  $('hint').textContent = hints[tool]
-  sheet.style.touchAction = tool==='white' ? 'none' : 'auto'
+  $('hint').textContent = hints[tool] ?? 'Drag on the page to place '+tool+'.'
+  layoutPage()
+  sheet.style.touchAction = isDrawing() ? 'none' : 'auto'
   document.querySelectorAll('[data-tool]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.tool===tool))
   if (tool==='edit') {
     const available = [...items.filter(i=>!history.some(o=>o.page===page && o.original===i.text && (o.sourceX ?? o.x)===i.x && o.y===i.y)),...visibleEdits(page).filter(o=>o.text)]
@@ -128,14 +141,15 @@ function refresh() {
       b.onclick = ()=>{finish(true);editLine(item,b)}
       $('targets').append(b)
     }
-    if (!available.length) $('hint').textContent = 'No horizontal text found. Use Whiteout and Add text on scans.'
+
   }
+  objectControls()
   controls()
 }
 async function show(n) {
   const {v,bitmap,clean,ops,source} = await render(n)
   const maps=glyphMaps(ops)
-  const content = await (await doc.getPage(n)).getTextContent()
+  const content = source?await source.getTextContent():{items:[]}
   items = []
   for (const t of content.items) {
     if (!t.str?.trim()) continue
@@ -153,12 +167,13 @@ async function show(n) {
   }
   items=groupLines(items)
   active.page=page=n
+  originals=await readWidgets(source,v,n)
   base=bitmap
   background=clean
   view=v
   canvas.width=base.width
   canvas.height=base.height
-  $('count').textContent=n+' / '+doc.numPages
+  $('count').textContent=active.pages.length===1?'1':(active.pages.indexOf(n)+1)+' / '+active.pages.length
   $('editor').hidden=false
   refresh()
 }
@@ -177,7 +192,7 @@ async function selectFile(entry){
   active=entry
   doc=entry?.doc
   history=entry?.history || []
-  tool='edit'
+  choose('edit',false)
   drag=pending=null
   $('editor').hidden=true
   if(entry) await show(entry.page)
@@ -203,7 +218,7 @@ $('file').onchange=()=>{
       try {
         const loaded=await task.promise
         await loaded.getPage(1)
-        files.push({file,doc:loaded,page:1,history:[]})
+        files.push({file,doc:loaded,page:1,history:[],pages:Array.from({length:loaded.numPages},(_,i)=>i+1),angle:{},blank:0})
       } catch {
         await task.destroy()
         skipped.push(file.name)
@@ -224,14 +239,17 @@ $('remove').onclick=()=>{
     await selectFile(files[index] || files.at(-1))
   })
 }
-for (const b of document.querySelectorAll('[data-tool]')) b.onclick=()=>{tool=b.dataset.tool;refresh()}
-$('prev').onclick=()=>run('Loading…',()=>show(page-1))
-$('next').onclick=()=>run('Loading…',()=>show(page+1))
-$('undo').onclick=()=>run('Undoing…',async()=>{
+$('prev').onclick=()=>run('Loading…',()=>show(active.pages[active.pages.indexOf(page)-1]))
+$('next').onclick=()=>run('Loading…',()=>show(active.pages[active.pages.indexOf(page)+1]))
+function undoEdit(){return run('Undoing…',async()=>{
   const last=history.pop()
+  if(last.snapshot){
+    Object.assign(active,last.snapshot)
+    return show(last.page)
+  }
   if(last.page===page) refresh()
   else await show(last.page)
-})
+})}
 function hex(rgb) {
   return '#'+Array.from(rgb,c=>c.toString(16).padStart(2,'0')).join('')
 }
@@ -334,20 +352,27 @@ function groupLines(parts){
 let inline
 function finish(save){
   if(!inline) return
-  const {item,field,color,observer}=inline
+  const {item,field,observer,format,bar}=inline
   inline=null
+  bar.remove()
   observer.disconnect()
   field.remove()
-  if(save && field.value!==item.text){
-    const op={...item,color,page,text:field.value,original:item.original ?? item.text}
+  if(save && (field.value!==item.text || format.changed) && (field.value || item.text)){
+    const {color,size,family,style}=format
+    const op={...item,color,size,family,style,embedded:format.custom?null:item.embedded,page,text:field.value,original:item.original ?? item.text}
     if(history.includes(item)) op.replaces=item
     const original=item.original ?? item.text
     const reference=typeset(op,op.text).font===typeset(item,original).font?item:{...item,embedded:null}
     const originalWidth=lengthOf(reference,original.split('\n')[0])
     op.sourceWidth=item.sourceWidth ?? item.width
-    op.stretch=original.includes('\n')?1:Math.min(1.3,Math.max(.75,op.sourceWidth/originalWidth || 1))
+    op.stretch=!original || original.includes('\n')?1:Math.min(1.3,Math.max(.75,op.sourceWidth/originalWidth || 1))
     op.width=Math.max(1,...op.text.split('\n').map(t=>lengthOf(op,t)*op.stretch))
     op.x=op.rtl?op.anchor-op.width:item.x
+    if(!item.text && /[֐-ࣿ]/.test(op.text)){
+      op.rtl=true
+      op.anchor=Math.min(view.width,item.x+op.width)
+      op.x=op.anchor-op.width
+    }
     history.push(op)
   }
   refresh()
@@ -357,7 +382,9 @@ function editLine(item,button){
   const color=item.color || ink(item)
   const anchor=item.anchor ?? item.x
   const observer=new ResizeObserver(layout)
-  inline={item,field,color,observer}
+  const format={color,size:item.size,family:item.family || 'Arial',style:item.style || ''}
+  const bar=makeFormatBar(format,field,layout)
+  inline={item,field,observer,format,bar}
   field.value=item.text
   field.wrap='off'
   field.spellcheck=false
@@ -366,17 +393,21 @@ function editLine(item,button){
   field.style.cssText='all:initial;position:absolute;box-sizing:border-box;resize:none;overflow:auto;padding:0;margin:0;border:0;outline:1px solid #235ee7;background:transparent;white-space:pre;scrollbar-width:none;z-index:2'
   function layout(){
     const k=sheet.clientWidth/view.width
-    const font=(item.style || '')+item.size*k+'px '+(item.family || 'Arial')
+    const {color,size,style,family}=format
+    const font=style+size*k+'px '+family
     measure.font=font
     const lines=field.value.split('\n')
     const w=Math.min((item.rtl?anchor:view.width-anchor)*k,Math.max(item.width*k,24,...lines.map(t=>measure.measureText(t).width))+4)
     Object.assign(field.style,{font,color,direction:field.dir,textAlign:item.rtl?'right':'left',
-      left:(anchor*k-(item.rtl?w:0))+'px',top:(item.y-item.size*.95)*k+'px',
-      width:w+'px',lineHeight:item.size*k*1.2+'px',height:Math.ceil(lines.length*item.size*k*1.2+2)+'px'})
+      left:(anchor*k-(item.rtl?w:0))+'px',top:(item.y-size*.95)*k+'px',
+      width:w+'px',lineHeight:size*k*1.2+'px',height:Math.ceil(lines.length*size*k*1.2+2)+'px'})
+    const r=field.getBoundingClientRect()
+    bar.style.left=Math.max(0,Math.min(innerWidth-bar.offsetWidth,r.left))+'px'
+    bar.style.top=scrollY+(r.top>80?r.top-bar.offsetHeight-6:r.bottom+4)+'px'
   }
   // Clear the previous rendering while typing, without recording an edit.
   paint(canvas,base,view,page,background,[...history,{...item,page,text:'',replaces:item}])
-  button.style.visibility='hidden'
+  if(button) button.style.visibility='hidden'
   field.oninput=layout
   field.onkeydown=e=>{
     if(e.isComposing) return
@@ -385,41 +416,24 @@ function editLine(item,button){
       finish(e.key==='Enter')
     }
   }
-  field.onblur=()=>finish(true)
+  field.onblur=e=>{if(!bar.contains(e.relatedTarget))finish(true)}
   sheet.append(field)
   observer.observe(sheet)
   layout()
   field.focus({preventScroll:true})
   field.select()
 }
-function edit(item) {
-  pending=item
-  $('heading').textContent=item.text?'Edit text':'Add text'
-  $('words').value=item.text || ''
-  $('size').value=Number(item.size.toFixed(2))
-  $('color').value=item.color || ink(item)
-  dialog.showModal()
-  $('words').select()
-}
-$('cancel').onclick=()=>dialog.close()
-dialog.querySelector('form').onsubmit=e=>{
-  e.preventDefault()
-  const size=+$('size').value
-  const op={...pending,original:pending.original || pending.text,page,size,color:$('color').value,text:$('words').value}
-  if (!pending.text) op.y+=size*.85
-  op.width=Math.max(...op.text.split('\n').map(t=>lengthOf(op,t)))
-  if (history.includes(pending)) {
-    history.push({...op,replaces:pending})
-  } else if(op.text || op.box) history.push(op)
-  dialog.close()
-  refresh()
-}
 function point(e) {
   const r=sheet.getBoundingClientRect()
-  return {x:Math.max(0,Math.min(1,(e.clientX-r.left)/r.width))*view.width,
-          y:Math.max(0,Math.min(1,(e.clientY-r.top)/r.height))*view.height}
+  let u=(e.clientX-r.left)/r.width,v=(e.clientY-r.top)/r.height
+  for(let i=0;i<(active.angle[page]||0);i+=90) [u,v]=[v,1-u]
+  return {x:Math.max(0,Math.min(1,u))*view.width,y:Math.max(0,Math.min(1,v))*view.height}
 }
-sheet.onclick=e=>{if(tool==='add') edit({...point(e),size:14})}
+sheet.onclick=e=>{
+  if(!['add','edit','type'].includes(tool) || e.target.closest('button,textarea,.widget,.placed') || inline) return
+  const {x,y}=point(e)
+  editLine({x,y:y+12,family:tool==='type'?'cursive':'Arial',size:tool==='type'?22:14,width:Math.min(110,view.width-x),text:'',color:'#151515'})
+}
 $('pick').onclick=()=>{
   if(picking) return refresh()
   picking=true
@@ -429,7 +443,7 @@ $('pick').onclick=()=>{
 $('resetFill').onclick=()=>{$('fill').value='#ffffff';refresh()}
 $('fill').oninput=refresh
 sheet.onpointerdown=e=>{
-  if(tool!=='white' || !e.isPrimary) return
+  if(!isDrawing() || !e.isPrimary) return
   if(picking){
     const {x,y}=point(e)
     const pixel=canvas.getContext('2d').getImageData(Math.min(canvas.width-1,x*canvas.width/view.width),Math.min(canvas.height-1,y*canvas.height/view.height),1,1)
@@ -448,38 +462,363 @@ sheet.onpointermove=e=>{
   if(!drag || !e.isPrimary) return
   paint(canvas,base,view,page)
   const ctx=canvas.getContext('2d')
-  ctx.fillStyle=$('fill').value
-  ctx.strokeStyle='#235ee7'
-  ctx.fillRect(...rectangle(e))
-  ctx.strokeRect(...rectangle(e))
+  const box=rectangle(e)
+  if(tool==='white'){ctx.fillStyle=$('fill').value;ctx.fillRect(...box)}
+  else drawObject(ctx,object(box),true)
+  ctx.strokeStyle='#278cff'
+  ctx.strokeRect(...box)
 }
 sheet.onpointercancel=()=>{drag=null;refresh()}
 sheet.onpointerup=e=>{
   if(!drag || !e.isPrimary) return
-  const box=rectangle(e)
-  if(box[2]>1 && box[3]>1) history.push({page,box,fill:$('fill').value})
+  let box=rectangle(e)
   drag=null
+  if(tool==='image' && box[2]<3) box=[box[0],box[1],120,120*picture.height/picture.width]
+  if(box[2]>1 && box[3]>1){
+    const op=tool==='white'?{page,box,fill:$('fill').value}:object(box)
+    if(tool==='link'){
+      const value=$('url').value.trim()
+      if(!/^https?:\/\/[^\s]+$/i.test(value) && !(Number.isInteger(+value) && active.pages[+value-1])){
+        refresh()
+        $('hint').textContent='Enter a full https:// address or a page number first.'
+        return
+      }
+      if(/^\d+$/.test(value)) op.destination=active.pages[+value-1]
+      else op.url=value
+    }
+    if(tool==='dropdown') op.options=$('choices').value.split(',').map(x=>x.trim()).filter(Boolean)
+    history.push(op)
+  }
   refresh()
 }
-async function exportPdf({file,doc,history}){
+let zoom=1,picture
+function layoutPage(){
+  if(!active || !view) return
+  const angle=active.angle[page] || 0
+  const sideways=angle%180
+  const ratio=view.height/view.width
+  const width=Math.min(1200,innerWidth*(innerWidth<650?.98:.91))*zoom
+  const h=sideways?width/ratio:width*ratio
+  Object.assign($('frame').style,{width:width+'px',height:h+'px'})
+  Object.assign(sheet.style,{width:(sideways?h:width)+'px',height:(sideways?width:h)+'px'})
+  sheet.style.setProperty('--angle',angle+'deg')
+}
+window.addEventListener('resize',layoutPage)
+for(const [id,factor] of [['plus',1.2],['minus',1/1.2]]) $(id).onclick=()=>{
+  zoom=Math.min(3,Math.max(.4,zoom*factor))
+  layoutPage()
+}
+for(const id of ['insert','delete','left','right']) $(id).onclick=()=>run('Updating page…',async()=>{
+  const {angle,pages}=active,index=pages.indexOf(page)
+  history.push({page,snapshot:{pages:[...pages],angle:{...angle}}})
+  if(id==='insert'){
+    pages.splice(index,0,--active.blank)
+    await show(active.blank)
+  }else if(id==='delete'){
+    pages.splice(index,1)
+    await show(pages[Math.min(index,pages.length-1)])
+  }else{
+    angle[page]=((angle[page]||0)+(id==='left'?270:90))%360
+    layoutPage()
+  }
+})
+function isDrawing(){return !['add','edit','type'].includes(tool)}
+const fields=['field','multiline','dropdown','checkbox','radio']
+function object(box){
+  if(tool==='image'){
+    const ratio=picture.height/picture.width
+    box=[...box]
+    box[2]=Math.min(box[2],box[3]/ratio,view.width-box[0],(view.height-box[1])/ratio)
+    box[3]=box[2]*ratio
+  }
+  return {kind:tool,page,box,picture:tool==='image'?picture:null,
+    color:$('stroke')?.value || '#1688ff',fillColor:$('solid')?.checked?$('inside').value:null}
+}
+function drawObject(ctx,op,preview){
+  const {kind,box:[x,y,w,h],color}=op
+  ctx.save()
+  ctx.strokeStyle=color
+  ctx.fillStyle=color
+  ctx.lineWidth=1.3
+  ctx.beginPath()
+  if(kind==='image') ctx.drawImage(op.picture,x,y,w,h)
+  else if(kind==='highlight'){
+    ctx.globalAlpha=.42
+    ctx.globalCompositeOperation='multiply'
+    ctx.fillRect(x,y,w,h)
+  }else if(kind==='link' || fields.includes(kind)){
+    if(preview){
+      ctx.fillStyle='#178afa25'
+      ctx.fillRect(x,y,w,h)
+      ctx.setLineDash([3,2])
+      ctx.strokeRect(x,y,w,h)
+    }
+  }else{
+    if(kind==='ellipse') ctx.ellipse(x+w/2,y+h/2,w/2,h/2,0,0,Math.PI*2)
+    else if(kind==='rectangle') ctx.rect(x,y,w,h)
+    else if(kind==='check'){
+      ctx.moveTo(x,y+h*.55);ctx.lineTo(x+w*.35,y+h);ctx.lineTo(x+w,y)
+    }else if(kind==='cross'){
+      ctx.moveTo(x,y);ctx.lineTo(x+w,y+h);ctx.moveTo(x+w,y);ctx.lineTo(x,y+h)
+    }else{
+      const baseline=y+h*(kind==='underline'?1:.5)
+      ctx.moveTo(x,baseline);ctx.lineTo(x+w,baseline)
+    }
+    if(op.fillColor){ctx.fillStyle=op.fillColor;ctx.fill()}
+    ctx.stroke()
+  }
+  ctx.restore()
+}
+function addInteractive(out,target,ops,targets){
+  const {PDFName,PDFString,rgb}=PDFLib
+  for(const op of ops){
+    const [x,top,width,height]=op.box,y=target.getHeight()-top-height
+    if(op.kind==='link'){
+      const destination=targets.get(op.destination)
+      if(!op.url && !destination) continue
+      const action=op.url?{A:{S:'URI',URI:PDFString.of(op.url)}}:{Dest:[destination.ref,PDFName.of('Fit')]}
+      target.node.addAnnot(out.context.register(out.context.obj({
+        Type:'Annot',Subtype:'Link',Rect:[x,y,x+width,y+height],Border:[0,0,0],...action
+      })))
+    }else if(fields.includes(op.kind)){
+      // Field rectangles are expressed in the unrotated page's coordinate system.
+      const form=out.getForm(),name='input_'+crypto.randomUUID()
+      const options={x,y,width,height,borderWidth:1,borderColor:rgb(.35,.42,.5)}
+      if(op.kind==='radio'){
+        const key='options_'+op.page+'_'+(op.group || 'new').replaceAll('.','_')
+        const group=form.getFieldMaybe(key) || form.createRadioGroup(key)
+        group.addOptionToPage(name,target,options)
+        if(op.value) group.select(name)
+      }else{
+        const f=op.kind==='checkbox'?form.createCheckBox(name):op.kind==='dropdown'?form.createDropdown(name):form.createTextField(name)
+        if(op.kind==='dropdown') f.addOptions(op.options)
+        if(op.kind==='multiline') f.enableMultiline()
+        if(op.value && op.kind==='checkbox') f.check()
+        if(op.value && op.kind==='dropdown') f.select(op.value)
+        if(op.value && ['field','multiline'].includes(op.kind)) f.setText(op.value)
+        f.addToPage(target,options)
+      }
+    }
+  }
+}
+async function exportPdf({file,doc,history,pages,angle}){
   const bytes=new Uint8Array(await file.arrayBuffer())
   if(!history.length) return bytes
   const out=await PDFLib.PDFDocument.create()
   const original=await PDFLib.PDFDocument.load(bytes)
-  for(let n=1;n<=doc.numPages;n++){
-    if(!history.some(o=>o.page===n)){
-      const [copy]=await out.copyPages(original,[n-1])
-      out.addPage(copy)
-      continue
+  const targets=new Map(),interactive=new Map()
+  for(const n of pages){
+    const edits=visibleEdits(n,history).filter(o=>!o.snapshot)
+    const widgets=edits.filter(o=>o.kind==='link' || fields.includes(o.kind))
+    if(n>0 && edits.length){
+      const source=await doc.getPage(n)
+      const originalFields=await readWidgets(source,source.getViewport({scale:1}),n)
+      for(const field of originalFields) if(!widgets.some(w=>w.originalId===field.originalId)) widgets.push(field)
     }
-    const {v,bitmap,clean}=await render(n,doc)
-    paint(bitmap,bitmap,v,n,clean,history)
-    const png=await new Promise(resolve=>bitmap.toBlob(resolve))
-    const image=await out.embedPng(await png.arrayBuffer())
-    out.addPage([v.width,v.height]).drawImage(image,{width:v.width,height:v.height})
+    // Keep values that the standard PDF form font cannot encode legible.
+    const flattened=widgets.filter(o=>fields.includes(o.kind) &&
+      /[^\x00-\x7f]/.test([o.value,...(o.options || [])].join('')))
+    const src=n>0?original.getPage(n-1):null
+    let target
+    if(src && (!edits.length || (!flattened.length && !widgets.some(o=>o.originalId) && edits.length===widgets.length && !src.getRotation().angle && !src.getCropBox().x && !src.getCropBox().y))){
+      const [copy]=await out.copyPages(original,[n-1])
+      target=out.addPage(copy)
+    }else if(!src && !edits.length) target=out.addPage([595,842])
+    else{
+      const {v,bitmap,clean}=await render(n,doc)
+      paint(bitmap,bitmap,v,n,clean,history)
+      const ctx=bitmap.getContext('2d')
+      for(const op of flattened){
+        const [x,y,w,h]=op.box
+        ctx.save()
+        ctx.fillStyle='white'
+        ctx.fillRect(x,y,w,h)
+        ctx.fillStyle='#141414'
+        const lines=String(op.value || '').split('\n')
+        const size=Math.min(14,h/(1.3*lines.length))
+        ctx.font=size+'px Arial'
+        ctx.direction=/[\u0590-\u08ff]/.test(op.value)?'rtl':'ltr'
+        ctx.textAlign='start'
+        lines.forEach((line,i)=>ctx.fillText(line,ctx.direction==='rtl'?x+w-1:x+1,y+size*(1+i*1.2),Math.max(1,w-2)))
+        ctx.restore()
+      }
+      const png=await new Promise(resolve=>bitmap.toBlob(resolve))
+      const image=await out.embedPng(await png.arrayBuffer())
+      target=out.addPage([v.width,v.height])
+      target.drawImage(image,{width:v.width,height:v.height})
+    }
+    if(angle[n]) target.setRotation(PDFLib.degrees((target.getRotation().angle+angle[n])%360))
+    targets.set(n,target)
+    interactive.set(n,widgets.filter(o=>!flattened.includes(o)))
   }
+  for(const [n,widgets] of interactive) addInteractive(out,targets.get(n),widgets,targets)
   return out.save()
 }
+function makeFormatBar(format,field,layout){
+  const bar=document.createElement('div')
+  bar.id='inlineTools'
+  bar.innerHTML='<select title="Font"><option value="">Original</option><option>Arial</option><option>Times New Roman</option><option>Georgia</option><option>Verdana</option><option>Courier New</option><option>Tahoma</option><option>cursive</option></select><input type="number" min="1" max="500" title="Font size"><button title="Bold"><b>B</b></button><button title="Italic"><i>I</i></button><input type="color" title="Text color"><button title="Apply">✓</button><button title="Cancel">×</button>'
+  const [family,size,bold,italic,color,apply,cancel]=bar.children
+  const original=format.family
+  size.value=+format.size.toFixed(2)
+  color.value=format.color
+  bold.setAttribute('aria-pressed',format.style.includes('700'))
+  italic.setAttribute('aria-pressed',format.style.includes('italic'))
+  function update(){
+    format.changed=true
+    layout()
+  }
+  family.onchange=()=>{format.custom=!!family.value;format.family=family.value || original;update()}
+  size.oninput=()=>{if(size.valueAsNumber>=1 && size.valueAsNumber<=500){format.size=+size.value;update()}}
+  color.oninput=()=>{format.color=color.value;update()}
+  for(const btn of [italic,bold]) btn.onclick=()=>{
+    btn.setAttribute('aria-pressed',btn.getAttribute('aria-pressed')!=='true')
+    format.style=(italic.ariaPressed==='true'?'italic ':'')+(bold.ariaPressed==='true'?'700 ':'')
+    format.custom=true
+    update()
+    field.focus({preventScroll:true})
+  }
+  apply.onclick=()=>finish(true)
+  cancel.onclick=()=>finish(false)
+  bar.onfocusout=e=>{if(e.relatedTarget!==field && !bar.contains(e.relatedTarget)) finish(true)}
+  bar.onkeydown=e=>{if(e.key==='Enter' || e.key==='Escape'){e.preventDefault();finish(e.key==='Enter')}}
+  document.body.append(bar)
+  return bar
+}
+function icon(path){
+  return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+path+'"/></svg>'
+}
+$('delete').innerHTML=icon('M4 6h16M9 3h6M6 6l1 15h10l1-15M10 10v7m4-7v7')
+for(const id of ['plus','minus']) $(id).innerHTML=icon('M16 16l5 5M7 10h6M17 10a7 7 0 1 1-14 0a7 7 0 1 1 14 0'+(id==='plus'?'M10 7v6':''))
+const groups=[
+ ['Text','M5 7V4h14v3M12 4v16m-4 0h8',{edit:'Edit text',add:'Add text'}],
+ ['Links','M9 15l6-6M8 11l-3 3a4 4 0 0 0 6 6l3-3M16 13l3-3a4 4 0 0 0-6-6l-3 3',{link:'Link'}],
+ ['Forms','M3 4h18v16H3zM6 9l2 2 4-4M14 9h4M6 15h12',{field:'Text field',multiline:'Multiline text',dropdown:'Dropdown',checkbox:'Checkbox',radio:'Radio choice',check:'Check mark',cross:'Cross'}],
+ ['Images','M3 4h18v16H3zM3 17l6-6 5 5 3-3 4 4M16 8h1',{upload:'New image',reuse:'Use last image'}],
+ ['Sign','M2 18q13-22 10-12T6 17q4-6 7-2t8-2M3 21h18',{draw:'Draw signature',type:'Type signature',upload:'Upload signature'}],
+ ['Whiteout','M3 14L14 3l7 7-10 11H9zM8 9l7 7M9 21h12',{white:'Whiteout'}],
+ ['Annotate','M4 16L17 3l4 4L8 20l-5 1zM14 6l4 4',{highlight:'Highlight',strike:'Strikethrough',underline:'Underline'}],
+ ['Shapes','M7 3l5 9H2zM13 13h8v8h-8zM10 18a4 4 0 1 1-8 0 4 4 0 1 1 8 0',{rectangle:'Rectangle',ellipse:'Ellipse',line:'Horizontal line'}],
+ ['Undo','M3 4v7h7M3 11c6-11 18-7 18 2a8 8 0 0 1-14 5',{undo:'Undo'}]
+]
+function closeMenus(){document.querySelectorAll('.menu').forEach(m=>m.hidden=true)}
+for(const [name,path,options] of groups){
+  const div=document.createElement('div'),btn=document.createElement('button')
+  div.className='group'
+  btn.innerHTML=icon(path)+name
+  btn.dataset.name=name
+  div.append(btn)
+  $('tools').append(div)
+  const keys=Object.keys(options)
+  if(keys.length===1){
+    if(name==='Undo') {btn.id='undo';btn.onclick=undoEdit}
+    else btn.onclick=()=>choose(keys[0])
+    continue
+  }
+  const menu=document.createElement('div')
+  menu.hidden=true
+  menu.className='menu'
+  const arrow=document.createElement('button')
+  if(name==='Text'){
+    btn.onclick=()=>choose('edit')
+    arrow.textContent='▾'
+    arrow.title='Text options'
+    div.append(arrow)
+  }else btn.append(' ▾')
+  div.append(menu)
+  const toggle=name==='Text'?arrow:btn
+  toggle.onclick=()=>{const open=menu.hidden;closeMenus();menu.hidden=!open}
+  for(const k of keys){
+    const entry=document.createElement('button')
+    entry.textContent=options[k]
+    entry.onclick=()=>choose(k)
+    menu.append(entry)
+  }
+}
+document.addEventListener('click',e=>{if(!e.target.closest('.group'))closeMenus()})
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape') closeMenus()
+  if((e.ctrlKey || e.metaKey) && e.key==='z' && !inline && !busy && !e.target.matches('input,textarea')) $('undo').click()
+})
+function choose(k,repaint=true){
+  closeMenus()
+  if(k==='upload') return $('picture').click()
+  if(k==='draw') return $('signature').showModal()
+  if(k==='reuse' && !picture) return $('picture').click()
+  tool=k==='reuse'?'image':k
+  const context=$('context')
+  context.replaceChildren()
+  if(tool==='link') context.innerHTML='<label>URL or page <input id="url" placeholder="https://…" style="max-width:55vw;width:300px"></label>'
+  if(tool==='dropdown') context.innerHTML='<label>Choices <input id="choices" value="Yes,No"></label>'
+  if(['check','cross','highlight','strike','underline','line','rectangle','ellipse'].includes(tool)){
+    context.innerHTML='<label>Color <input type="color" id="stroke" value="'+(tool==='highlight'?'#ffeb00':'#146ce0')+'"></label>'
+    if(['rectangle','ellipse'].includes(tool)) context.innerHTML+='<label><input id="solid" type="checkbox"> Fill</label><input id="inside" title="Fill color" type="color" value="#ffffff">'
+  }
+  context.hidden=!context.childElementCount
+  for(const [name,,options] of groups){
+    if(name!=='Undo') document.querySelector('[data-name="'+name+'"]').setAttribute('aria-pressed',Object.hasOwn(options,k) || (k==='image' && name==='Images'))
+  }
+  if(repaint) refresh()
+}
+$('picture').onchange=async()=>{
+  const file=$('picture').files[0]
+  if(!file)return
+  $('picture').value=''
+  try{picture=await createImageBitmap(file);choose('image')}
+  catch{$('status').textContent='Could not read this image. Try a PNG or JPEG.'}
+}
+const signature=$('signature'),pad=signature.querySelector('canvas'),pen=pad.getContext('2d')
+let signing=false
+function penPoint(e){
+  const r=pad.getBoundingClientRect()
+  return [(e.clientX-r.left)*pad.width/r.width,(e.clientY-r.top)*pad.height/r.height]
+}
+pad.onpointerdown=e=>{
+  pad.setPointerCapture(e.pointerId)
+  signing=true
+  pen.lineWidth=4
+  pen.lineCap='round'
+  pen.beginPath()
+  pen.moveTo(...penPoint(e))
+}
+pad.onpointermove=e=>{if(signing){pen.lineTo(...penPoint(e));pen.stroke()}}
+pad.onpointerup=pad.onpointercancel=()=>signing=false
+$('clear').onclick=()=>pen.clearRect(0,0,pad.width,pad.height)
+signature.onclose=async()=>{
+  if(signature.returnValue==='use'){
+    signature.returnValue=''
+    picture=await createImageBitmap(pad)
+    choose('image')
+  }
+}
+$('local').onclick=()=>{$('options').hidePopover();$('file').click()}
+$('addFile').onclick=()=>$('file').click()
+function openFiles(list){
+  if(busy)return
+  const transfer=new DataTransfer()
+  for(const f of list) if(/\.pdf$/i.test(f.name)) transfer.items.add(f)
+  $('file').files=transfer.files
+  $('file').onchange()
+}
+$('empty').onclick=$('blank').onclick=async()=>{
+  $('options').hidePopover()
+  const blank=await PDFLib.PDFDocument.create()
+  blank.addPage([595,842])
+  openFiles([new File([await blank.save()],'Blank.pdf',{type:'application/pdf'})])
+}
+document.ondragover=e=>e.preventDefault()
+document.ondrop=e=>{e.preventDefault();openFiles(e.dataTransfer.files)}
+$('language').onclick=()=>{
+  const ar=document.documentElement.lang==='en'
+  document.documentElement.lang=ar?'ar':'en'
+  $('language').textContent=ar?'English':'文 A　 متاح باللغة العربية'
+  document.querySelector('h1 a').textContent=ar?'محرر PDF عبر الإنترنت':'Online PDF editor'
+  document.querySelector('header p').textContent=ar?'عدّل ملفات PDF واملأها ووقّعها مجانًا':'Edit PDF files for free. Fill & sign PDF'
+  $('openFile').querySelector('b').textContent=ar?'اختر ملف PDF':'Upload PDF file'
+  $('blank').textContent=ar?'أو ابدأ بمستند فارغ':'or start with a blank document'
+  $('privacy').textContent=ar?'تبقى ملفاتك على جهازك. يمكنك فتح ١٠ ملفات في وقت واحد.':'Files stay on your device. Open up to 10 PDFs together.'
+}
+
 function filename(entry){
   const name=entry.file.name.replace(/[\\/:*?"<>|]/g,'_')
   return entry.history.length ? name.replace(/\.pdf$/i,'')+'-edited.pdf' : name
@@ -502,3 +841,119 @@ $('all').onclick=()=>run('Preparing ZIP…',async()=>{
   }
   download(fflate.zipSync(archive,{level:0}),'PDFs.zip','application/zip')
 })
+function position(el,[x,y,w,h]){
+  Object.assign(el.style,{position:'absolute',left:x/view.width*100+'%',top:y/view.height*100+'%',
+    width:w/view.width*100+'%',height:h/view.height*100+'%'})
+}
+function imageControls(op){
+  const el=document.createElement('div')
+  el.className='placed'
+  el.title='Drag to move or use the corner to resize'
+  const handle=document.createElement('span')
+  handle.title='Resize'
+  el.append(handle)
+  position(el,op.box)
+  el.onpointerdown=e=>{
+    e.stopPropagation()
+    e.preventDefault()
+    const origin=point(e),[x,y,w,h]=op.box
+    const resizing=e.target===handle
+    el.setPointerCapture(e.pointerId)
+    let next
+    el.onpointermove=event=>{
+      const p=point(event),dx=p.x-origin.x,dy=p.y-origin.y
+      const scale=Math.min((view.width-x)/w,(view.height-y)/h,Math.max(.05,1+(dx*w+dy*h)/(w*w+h*h)))
+      const box=resizing?[x,y,w*scale,h*scale]:
+        [Math.max(0,Math.min(view.width-w,x+dx)),Math.max(0,Math.min(view.height-h,y+dy)),w,h]
+      next={...op,box,replaces:op}
+      position(el,box)
+      paint(canvas,base,view,page,background,[...history,next])
+    }
+    el.onpointerup=()=>{
+      if(next) history.push(next)
+      refresh()
+    }
+    el.onpointercancel=refresh
+  }
+  el.onclick=e=>e.stopPropagation()
+  $('targets').append(el)
+}
+function fieldControl(op){
+  const el=document.createElement(op.kind==='dropdown'?'select':op.kind==='multiline'?'textarea':'input')
+  position(el,op.box)
+  el.className='widget'
+  el.setAttribute('aria-label',op.label || op.kind)
+  if(op.kind==='checkbox' || op.kind==='radio'){
+    el.type=op.kind
+    if(op.kind==='radio') el.name=op.group || 'options_'+page
+    el.checked=!!op.value
+  }else{
+    if(op.kind==='dropdown') for(const option of op.options) el.add(new Option(option,option))
+    el.value=op.value || ''
+    el.dir='auto'
+  }
+  el.onclick=e=>e.stopPropagation()
+  el.onchange=()=>{
+    const value=['checkbox','radio'].includes(op.kind)?el.checked:el.value
+    op={...op,value,replaces:op}
+    history.push(op)
+    controls()
+  }
+  $('targets').append(el)
+}
+let originals=[]
+async function readWidgets(source,v,n){
+  const originals=[]
+  if(!source) return originals
+  for(const a of await source.getAnnotations()){
+    if(a.hidden) continue
+    const [l,t,r,b]=v.convertToViewportRectangle(a.rect)
+    const box=[Math.min(l,r),Math.min(t,b),Math.abs(r-l),Math.abs(b-t)]
+    if(a.subtype==='Link' && /^https?:\/\//i.test(a.url)){
+      originals.push({kind:'link',url:a.url,box,page:n,originalId:a.id})
+      continue
+    }
+    if(a.subtype!=='Widget' || a.readOnly || a.pushButton) continue
+    const kind=a.checkBox?'checkbox':a.radioButton?'radio':a.fieldType==='Tx'?(a.multiLine?'multiline':'field'):a.combo?'dropdown':null
+    if(!kind) continue
+    const value=a.checkBox?a.fieldValue!=='Off' && !!a.fieldValue:a.radioButton?a.fieldValue===a.buttonValue:
+      Array.isArray(a.fieldValue)?a.fieldValue[0]:a.fieldValue
+    originals.push({kind,value,box,page:n,originalId:a.id,label:a.fieldName,group:a.radioButton?a.fieldName:null,
+      options:a.options?.map(x=>x.displayValue) || []})
+  }
+  return originals
+}
+function objectControls(){
+  const edits=visibleEdits(page)
+  const remaining=originals.filter(op=>!edits.some(e=>e.originalId===op.originalId))
+  if(tool==='link'){
+    for(const op of [...remaining,...edits].filter(o=>o.kind==='link')){
+      const el=document.createElement('button')
+      position(el,op.box)
+      el.title=op.url || 'Page '+(active.pages.indexOf(op.destination)+1)
+      el.style.cssText+=';background:#108aff20;outline:1px dashed #1688ff;cursor:pointer'
+      el.onpointerdown=e=>e.stopPropagation()
+      el.onclick=()=>{
+        const input=$('url')
+        input.value=op.url || active.pages.indexOf(op.destination)+1
+        input.select()
+        $('hint').textContent='Change the address or page number and press Enter.'
+        input.onkeydown=e=>{
+          if(e.key!=='Enter') return
+          const value=input.value.trim()
+          const url=/^https?:\/\/[^\s]+$/i.test(value)?value:null
+          const destination=!url && active.pages[+value-1]
+          if(!url && !destination) return
+          history.push({...op,url,destination,replaces:op})
+          input.onkeydown=null
+          refresh()
+        }
+      }
+      $('targets').append(el)
+    }
+  }
+  if(tool==='edit' || tool==='image') for(const op of edits) if(op.kind==='image') imageControls(op)
+  if(tool!=='edit') return
+  for(const op of remaining) if(fields.includes(op.kind)) fieldControl(op)
+  for(const op of edits) if(fields.includes(op.kind)) fieldControl(op)
+}

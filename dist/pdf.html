@@ -1,70 +1,37 @@
 <!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    
-    <meta name="theme-color" content="#ffffff" />
-    <title>PDF Editor | Photo Standard</title>
-    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23111627'/%3E%3Cpath d='M20 15h24v34H20z' fill='white'/%3E%3Ccircle cx='32' cy='27' r='7' fill='%23111627'/%3E%3Cpath d='M24 43c1-7 5-10 8-10s7 3 8 10' fill='%23111627'/%3E%3C/svg%3E" />
-    <link rel="stylesheet" href="./styles.css" />
-  <link rel="stylesheet" href="./pdf.css"></head>
-  <body>
-    <header class="topbar">
-      <a class="brand" href="./" aria-label="Photo Standard home">
-        <span class="brand-mark" aria-hidden="true"></span>
-        <span>Photo Standard</span>
-      </a>
-      <nav class="topnav" aria-label="Site navigation">
-        <a href="./">Photo</a>
-        <a href="./itinerary.html">Itinerary</a>
-        <a href="./resize.html">Resize Photo</a>
-        <a href="./pdf.html" aria-current="page">PDF</a>
-      </nav>
-    </header>
-
-    
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Online PDF editor | Photo Standard</title><link rel="stylesheet" href="pdf.css?v=4"></head>
+<body>
+<header><h1><a href="./" title="Photo Standard home">Online PDF editor</a> <sup>BETA</sup></h1>
+<p>Edit PDF files for free. Fill &amp; sign PDF</p></header>
 <main>
-<section class="intro">
-<p class="eyebrow">PDF EDITOR</p>
-<h1>Edit a PDF</h1>
-<p>Change text, add notes or cover anything. Your file stays on this device.</p>
-</section>
-<div class="bar">
-<button id="openFile" class="primary">Upload PDFs</button>
 <input hidden multiple type="file" accept=".pdf,application/pdf" id="file">
-<span id="name">0 / 10</span>
-<button id="save" class="primary" disabled>Download current PDF</button>
-<button id="all" disabled>Download all (.zip)</button>
-</div>
-<div id="tabs" class="bar" role="group" aria-label="Open PDFs"></div>
-<div class="bar" id="details" hidden>
-<span id="filename"></span>
-<button id="remove">Close PDF</button>
-</div>
-<p id="status" role="status">Select up to 10 PDFs at once.</p>
+<input hidden type="file" accept="image/*" id="picture">
+<section id="landing">
+<button id="language" lang="ar">文 A　 متاح باللغة العربية</button>
+<div id="wave">
+<div class="upload"><button id="openFile"><svg width="20" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 21H4V3h10l5 5v5M13 3v6h6"/></svg><b>Upload PDF file</b></button><button id="more" aria-label="Upload options" popovertarget="options">▾</button></div>
+<div popover id="options"><button id="local">Choose files from device</button><button id="empty">Create blank PDF</button></div>
+<button id="blank">or start with a blank document</button>
+<p id="privacy">Files stay on your device. No upload to a server.<br>Open up to 10 PDFs together, or drag them here.</p>
+<a href="./">Photo Standard</a>
+</div></section>
+<div id="status" role="status"></div>
 <section hidden id="editor">
-<div class="bar">
-<button data-tool="edit" aria-pressed="true">Edit text</button>
-<button data-tool="add">Add text</button>
-<button data-tool="white">Whiteout</button>
-<button id="undo">Undo</button>
+<div class="toolbar" id="tools"></div>
+<div class="bar" id="context" hidden></div>
+<div id="fillTools" hidden>Whiteout color <input type="color" id="fill" value="#ffffff"> <button id="pick">Pick from page</button> <button id="resetFill">White</button></div>
+<div id="hint" role="status"></div>
+<div class="bar pages">
 <button id="prev" aria-label="Previous page">‹</button><span id="count"></span><button id="next" aria-label="Next page">›</button>
-</div>
-<div id="fillTools" hidden><label>Whiteout color <input type="color" id="fill" value="#ffffff"></label> <button id="pick">Pick from page</button> <button id="resetFill">White</button></div>
-<p id="hint"></p>
-<div id="sheet"><canvas></canvas><div id="targets"></div></div>
-<p>Edited pages download as images. Text on those pages won’t be searchable and links won’t work. For scans, use Whiteout then Add text.</p>
-</section>
-</main>
-<dialog><form>
-<strong id="heading"></strong>
-<label>Text<textarea rows="3" id="words"></textarea></label>
-<div class="bar"><label>Size (pt) <input type="number" id="size" min="1" max="500" step="any" required></label>
-<label>Color <input type="color" id="color"></label></div>
-<div class="bar"><button type="button" id="cancel">Cancel</button><button class="primary">Apply</button></div>
-</form></dialog>
-<script src="./vendor/pdf-lib.min.js"></script>
-<script src="./vendor/fflate.js"></script>
-<script type="module" src="./pdf.js"></script>
-</body></html>
+<div class="toolbar"><button id="delete" title="Delete page"></button><button id="plus" title="Zoom in"></button><button id="minus" title="Zoom out"></button><button id="left" title="Rotate left">↶</button><button id="right" title="Rotate right">↷</button></div>
+<button id="insert">⊕　Insert page here</button></div>
+<div id="viewport"><div id="frame"><div id="sheet"><canvas></canvas><div id="targets"></div></div></div></div>
+<div class="bar" id="details" hidden><span id="filename"></span><span id="name"></span><button id="addFile">+ PDF</button><button id="remove">Close PDF</button></div>
+<div id="tabs" class="bar" role="group" aria-label="Open PDFs"></div>
+<p class="note">Edited pages are saved as images. Existing links, forms and text search may be lost on those pages.</p>
+<div class="actions"><button id="save">Apply changes　❯</button><button id="all">Download all (.zip)</button></div>
+</section></main>
+<dialog id="signature"><form method="dialog"><strong>Draw your signature</strong><canvas width="720" height="240"></canvas><button id="clear" type="button">Clear</button> <button>Cancel</button> <button value="use">Use signature</button></form></dialog>
+<script src="./vendor/pdf-lib.min.js"></script><script src="./vendor/fflate.js"></script>
+<script type="module" src="./pdf.js?v=4"></script></body></html>
