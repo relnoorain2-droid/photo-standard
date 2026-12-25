@@ -4,7 +4,7 @@ const $ = id => document.getElementById(id)
 const canvas = document.querySelector('canvas'), sheet = $('sheet')
 const dialog = document.querySelector('dialog')
 const hints = {
-  edit: 'Select highlighted text to replace it. Clear the text to erase it.',
+  edit: 'Click a line to edit in place. Enter or click outside to save · Esc to cancel · Shift+Enter for a new line.',
   add: 'Click where you want your text to start.',
   white: 'Drag a rectangle over the area to cover.'
 }
@@ -61,7 +61,7 @@ async function render(n, doc=active.doc) {
     pdf.OPS.nextLineShowText,pdf.OPS.nextLineSetSpacingShowText])
   await source.render({canvas:clean, viewport:source.getViewport({scale}),
     operationsFilter:i=>!textOps.has(ops.fnArray[i])}).promise
-  return {v, bitmap, clean}
+  return {v, bitmap, clean, ops, source}
 }
 function visibleEdits(n, history=active.history) {
   const replaced = new Set(history.map(o=>o.replaces))
@@ -90,8 +90,18 @@ function paint(output, bitmap, v, n, clean=background, history=active.history) {
     }
     if (op.text) {
       ctx.fillStyle = op.color
-      ctx.font = op.size + 'px Arial'
-      op.text.split('\n').forEach((line,i)=>ctx.fillText(line,op.x,op.y+i*op.size*1.2))
+
+      ctx.save()
+      ctx.direction=op.rtl?'rtl':'ltr'
+      ctx.textAlign=op.rtl?'right':'left'
+      ctx.translate(op.anchor ?? op.x,op.y)
+      ctx.scale(op.stretch || 1,1)
+      for(const [i,line] of op.text.split('\n').entries()){
+        const run=typeset(op,line)
+        ctx.font=run.font
+        ctx.fillText(run.value,0,i*op.size*1.2)
+      }
+      ctx.restore()
     }
   }
 }
@@ -105,7 +115,7 @@ function refresh() {
   sheet.style.touchAction = tool==='white' ? 'none' : 'auto'
   document.querySelectorAll('[data-tool]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.tool===tool))
   if (tool==='edit') {
-    const available = [...items.filter(i=>!history.some(o=>o.page===page && o.original===i.text && o.x===i.x && o.y===i.y)),...visibleEdits(page).filter(o=>o.text)]
+    const available = [...items.filter(i=>!history.some(o=>o.page===page && o.original===i.text && (o.sourceX ?? o.x)===i.x && o.y===i.y)),...visibleEdits(page).filter(o=>o.text)]
     for (const item of available) {
       const b = document.createElement('button')
       b.title = item.text
@@ -113,7 +123,9 @@ function refresh() {
       const w = item.width || Math.max(...text.split('\n').map(s=>s.length))*size*.56
       Object.assign(b.style,{left:x/view.width*100+'%',top:(y-size*.9)/view.height*100+'%',
         width:Math.min(w,view.width-x)/view.width*100+'%',height:size*1.15*text.split('\n').length/view.height*100+'%'})
-      b.onclick = ()=>edit(item)
+      b.style.backgroundColor='transparent'
+      b.onpointerdown=e=>{if(inline) e.preventDefault()}
+      b.onclick = ()=>{finish(true);editLine(item,b)}
       $('targets').append(b)
     }
     if (!available.length) $('hint').textContent = 'No horizontal text found. Use Whiteout and Add text on scans.'
@@ -121,7 +133,8 @@ function refresh() {
   controls()
 }
 async function show(n) {
-  const {v,bitmap,clean} = await render(n)
+  const {v,bitmap,clean,ops,source} = await render(n)
+  const maps=glyphMaps(ops)
   const content = await (await doc.getPage(n)).getTextContent()
   items = []
   for (const t of content.items) {
@@ -129,8 +142,16 @@ async function show(n) {
     const [a,b,c,d,x,y] = pdf.Util.transform(v.transform,t.transform)
     if (a<=0 || Math.abs(b)>.01 || d>=0) continue
     const size = Math.hypot(c,d), width = t.width*v.scale
-    items.push({x,y,size,width,text:t.str,box:[x-.5,y-size*.88,width+1,size*1.12]})
+    const f=source.commonObjs.has(t.fontName)?source.commonObjs.get(t.fontName):null
+    const name=(f?.name || '').replace(/^[A-Z]{6}\+/,'')
+    const family=name.replace(/[-,](Bold|Regular|Italic|Oblique|Medium|Light|Roman).*$/i,'').replace(/MT$/,'').replace(/[^\w -]/g,'')
+    const fallback=/times|georgia|cambria/i.test(name)?'"Times New Roman"':/courier/i.test(name)?'"Courier New"':content.styles[t.fontName]?.fontFamily || 'sans-serif'
+    const style=(f?.italic || /italic|oblique/i.test(name)?'italic ':'')+(f?.bold || /bold|black/i.test(name)?'700 ':'')
+    items.push({x,y,size,width,text:t.str.replace(/[\uFB50-\uFDFF\uFE70-\uFEFC]/gu,c=>c.normalize('NFKC')),rtl:t.dir==='rtl',style,
+      family:(family?'"'+family+'", ':'')+fallback,
+      embedded:f?.data && !f.disableFontFace ? f.loadedName:null,map:maps.get(t.fontName)})
   }
+  items=groupLines(items)
   active.page=page=n
   base=bitmap
   background=clean
@@ -178,7 +199,7 @@ $('file').onchange=()=>{
     const start=files.length, skipped=[]
     for(const [i,file] of selected.entries()){
       $('status').textContent='Opening '+(i+1)+' of '+selected.length+'…'
-      const task=pdf.getDocument({data:new Uint8Array(await file.arrayBuffer()),useSystemFonts:true})
+      const task=pdf.getDocument({data:new Uint8Array(await file.arrayBuffer()),useSystemFonts:true,fontExtraProperties:true})
       try {
         const loaded=await task.promise
         await loaded.getPage(1)
@@ -230,6 +251,147 @@ function ink(item) {
   }
   return color
 }
+// PDF.js may remap embedded glyphs to private code points. Only reuse a
+// mapping when the whole line is covered. Arabic needs browser shaping.
+function glyphMaps(ops){
+  const maps=new Map(),stack=[]
+  let map
+  for(const [i,fn] of ops.fnArray.entries()){
+    if(fn===pdf.OPS.save) stack.push(map)
+    if(fn===pdf.OPS.restore) map=stack.pop()
+    if(fn===pdf.OPS.setFont){
+      const id=ops.argsArray[i][0]
+      if(!maps.has(id)) maps.set(id,new Map())
+      map=maps.get(id)
+    }
+    if(map && fn===pdf.OPS.showText){
+      for(const g of ops.argsArray[i][0]){
+        if(g?.unicode?.length===1 && g.fontChar && g.isInFont!==false) map.set(g.unicode,g.fontChar)
+      }
+    }
+  }
+  return maps
+}
+const measure=document.createElement('canvas').getContext('2d')
+function typeset(op,text){
+  const px=op.size+'px '
+  if(op.embedded && op.map && /^[\x20-\x7e]+$/.test(text) && [...text].every(c=>op.map.has(c))){
+    return {font:px+'"'+op.embedded+'"',value:[...text].map(c=>op.map.get(c)).join('')}
+  }
+  return {font:(op.style || '')+px+(op.family || 'Arial'),value:text}
+}
+function lengthOf(op,text){
+  const run=typeset(op,text)
+  measure.font=run.font
+  return measure.measureText(run.value).width
+}
+function groupLines(parts){
+  const rows=[],lines=[]
+  for(const p of parts.sort((a,b)=>a.y-b.y)){
+    const row=rows.at(-1)
+    if(row && Math.abs(row[0].y-p.y)<.22*Math.min(row[0].size,p.size)) row.push(p)
+    else rows.push([p])
+  }
+  for(const row of rows){
+    let group
+    for(const p of row.sort((a,b)=>a.x-b.x)){
+      const prev=group?.at(-1),gap=prev && p.x-prev.x-prev.width
+      if(!prev || Math.abs(prev.size-p.size)>.25*p.size || gap>1.25*Math.max(prev.size,p.size) || gap<-.4*p.size){
+        group=[]
+        lines.push(group)
+      }
+      group.push(p)
+    }
+  }
+  return lines.map(group=>{
+    const first=group[0],last=group.at(-1),x=first.x,right=last.x+last.width
+    const main=group.reduce((a,b)=>a.width>=b.width?a:b)
+    const rtl=group.some(p=>p.rtl && /\p{Script=Arabic}|\p{Script=Hebrew}/u.test(p.text))
+    if(rtl){
+      group.reverse()
+      // A sequence of Latin words or digits retains its visual order in RTL.
+      for(let i=0;i<group.length;){
+        if(group[i].rtl){i++;continue}
+        let end=i+1
+        while(end<group.length && !group[end].rtl) end++
+        group.splice(i,end-i,...group.slice(i,end).reverse())
+        i=end
+      }
+    }
+    let text=''
+    for(const [i,p] of group.entries()){
+      const prev=group[i-1]
+      const gap=prev && Math.max(prev.x-p.x-p.width,p.x-prev.x-prev.width)
+      if(gap>.13*main.size && !/\s$/.test(text) && !/^\s/.test(p.text)) text+=' '
+      text+=p.text
+    }
+    const {size,y}=main,width=right-x
+    return {...main,x,width,text,rtl,anchor:rtl?right:x,sourceX:x,
+      box:[x-.6,y-size*.97,width+1.2,size*1.3]}
+  })
+}
+
+let inline
+function finish(save){
+  if(!inline) return
+  const {item,field,color,observer}=inline
+  inline=null
+  observer.disconnect()
+  field.remove()
+  if(save && field.value!==item.text){
+    const op={...item,color,page,text:field.value,original:item.original ?? item.text}
+    if(history.includes(item)) op.replaces=item
+    const original=item.original ?? item.text
+    const reference=typeset(op,op.text).font===typeset(item,original).font?item:{...item,embedded:null}
+    const originalWidth=lengthOf(reference,original.split('\n')[0])
+    op.sourceWidth=item.sourceWidth ?? item.width
+    op.stretch=original.includes('\n')?1:Math.min(1.3,Math.max(.75,op.sourceWidth/originalWidth || 1))
+    op.width=Math.max(1,...op.text.split('\n').map(t=>lengthOf(op,t)*op.stretch))
+    op.x=op.rtl?op.anchor-op.width:item.x
+    history.push(op)
+  }
+  refresh()
+}
+function editLine(item,button){
+  const field=document.createElement('textarea')
+  const color=item.color || ink(item)
+  const anchor=item.anchor ?? item.x
+  const observer=new ResizeObserver(layout)
+  inline={item,field,color,observer}
+  field.value=item.text
+  field.wrap='off'
+  field.spellcheck=false
+  field.dir=item.rtl?'rtl':'ltr'
+  field.setAttribute('aria-label','Edit PDF text')
+  field.style.cssText='all:initial;position:absolute;box-sizing:border-box;resize:none;overflow:auto;padding:0;margin:0;border:0;outline:1px solid #235ee7;background:transparent;white-space:pre;scrollbar-width:none;z-index:2'
+  function layout(){
+    const k=sheet.clientWidth/view.width
+    const font=(item.style || '')+item.size*k+'px '+(item.family || 'Arial')
+    measure.font=font
+    const lines=field.value.split('\n')
+    const w=Math.min((item.rtl?anchor:view.width-anchor)*k,Math.max(item.width*k,24,...lines.map(t=>measure.measureText(t).width))+4)
+    Object.assign(field.style,{font,color,direction:field.dir,textAlign:item.rtl?'right':'left',
+      left:(anchor*k-(item.rtl?w:0))+'px',top:(item.y-item.size*.95)*k+'px',
+      width:w+'px',lineHeight:item.size*k*1.2+'px',height:Math.ceil(lines.length*item.size*k*1.2+2)+'px'})
+  }
+  // Clear the previous rendering while typing, without recording an edit.
+  paint(canvas,base,view,page,background,[...history,{...item,page,text:'',replaces:item}])
+  button.style.visibility='hidden'
+  field.oninput=layout
+  field.onkeydown=e=>{
+    if(e.isComposing) return
+    if(e.key==='Escape' || (e.key==='Enter' && !e.shiftKey)){
+      e.preventDefault()
+      finish(e.key==='Enter')
+    }
+  }
+  field.onblur=()=>finish(true)
+  sheet.append(field)
+  observer.observe(sheet)
+  layout()
+  field.focus({preventScroll:true})
+  field.select()
+}
 function edit(item) {
   pending=item
   $('heading').textContent=item.text?'Edit text':'Add text'
@@ -245,6 +407,7 @@ dialog.querySelector('form').onsubmit=e=>{
   const size=+$('size').value
   const op={...pending,original:pending.original || pending.text,page,size,color:$('color').value,text:$('words').value}
   if (!pending.text) op.y+=size*.85
+  op.width=Math.max(...op.text.split('\n').map(t=>lengthOf(op,t)))
   if (history.includes(pending)) {
     history.push({...op,replaces:pending})
   } else if(op.text || op.box) history.push(op)
